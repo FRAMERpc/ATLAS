@@ -1,0 +1,193 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: transparent; font-family: sans-serif; padding: 16px; }
+  canvas { display: block; width: 100%; border-radius: 8px; }
+  .controls { display: flex; gap: 12px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
+  button {
+    padding: 8px 18px; border-radius: 6px; border: 1px solid var(--color-border-secondary, #888);
+    background: var(--color-background-secondary, #222); color: var(--color-text-primary, #fff);
+    cursor: pointer; font-size: 13px;
+  }
+  button:hover { opacity: 0.8; }
+  .label { font-size: 12px; color: var(--color-text-secondary, #aaa); }
+</style>
+</head>
+<body>
+<canvas id="c" height="280"></canvas>
+<div class="controls">
+  <button id="btn">▶ Animar</button>
+  <button id="rst">↺ Reset</button>
+  <span class="label">Quadrotor move-se para a direita → observa a paralaxe dos objetos</span>
+</div>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+canvas.width = canvas.offsetWidth * window.devicePixelRatio || 640;
+canvas.height = 280 * (window.devicePixelRatio || 1);
+ctx.scale(window.devicePixelRatio || 1, window.devicePixelRatio || 1);
+const W = canvas.offsetWidth || 640, H = 280;
+
+// Colors
+const C = {
+  bg: '#1a1a2e', grid: '#2a2a4a', drone: '#378ADD',
+  near: '#E85D24', far: '#63991B', text: '#ccc', axis: '#555',
+  trail: '#378ADD44'
+};
+
+// Scene: drone moves right, two objects at different depths
+let t = 0, animating = false, rafId = null;
+const droneStart = {x: 80, y: 80};
+const droneSpeed = 1.2;
+const focalLen = 120;
+const imgPlaneY = 220; // image plane y in canvas
+
+// Objects in 3D (x, z=depth from drone path)
+const objects = [
+  { x: 200, z: 60, color: C.near, label: 'Próximo (60m)', r: 8 },
+  { x: 320, z: 180, color: C.far, label: 'Distante (180m)', r: 8 },
+];
+
+function project(objX, objZ, droneX) {
+  // Simple pinhole: img_x = f * (objX - droneX) / objZ + centerX
+  const relX = objX - droneX;
+  return focalLen * relX / objZ;
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  // Background
+  ctx.fillStyle = C.bg;
+  ctx.fillRect(0, 0, W, H);
+
+  const droneX = droneStart.x + t * droneSpeed;
+  const droneY = droneStart.y;
+
+  // --- TOP VIEW (top 160px) ---
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 0, W, 170); ctx.clip();
+
+  // Grid
+  ctx.strokeStyle = C.grid; ctx.lineWidth = 0.5;
+  for (let x = 0; x < W; x += 40) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,170); ctx.stroke(); }
+  for (let y = 0; y < 170; y += 40) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+
+  // Label
+  ctx.fillStyle = C.text; ctx.font = '11px sans-serif';
+  ctx.fillText('Vista de cima', 8, 14);
+
+  // Drone trail
+  ctx.strokeStyle = C.trail; ctx.lineWidth = 2;
+  ctx.setLineDash([4,4]);
+  ctx.beginPath(); ctx.moveTo(droneStart.x, droneY); ctx.lineTo(droneX, droneY); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Drone movement arrow
+  ctx.strokeStyle = C.drone; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(droneX, droneY); ctx.lineTo(droneX+30, droneY); ctx.stroke();
+  // arrowhead
+  ctx.fillStyle = C.drone;
+  ctx.beginPath(); ctx.moveTo(droneX+30, droneY); ctx.lineTo(droneX+22, droneY-4); ctx.lineTo(droneX+22, droneY+4); ctx.fill();
+
+  // Drone body
+  ctx.fillStyle = C.drone;
+  ctx.beginPath(); ctx.arc(droneX, droneY, 7, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = C.text; ctx.font = '10px sans-serif';
+  ctx.fillText('quadrotor', droneX-22, droneY-12);
+
+  // Objects and rays
+  objects.forEach(obj => {
+    // Ray from drone to object
+    ctx.strokeStyle = obj.color + '66'; ctx.lineWidth = 1;
+    ctx.setLineDash([3,3]);
+    ctx.beginPath(); ctx.moveTo(droneX, droneY); ctx.lineTo(obj.x, droneY + obj.z); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Object
+    ctx.fillStyle = obj.color;
+    ctx.beginPath(); ctx.arc(obj.x, droneY + obj.z, obj.r, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = C.text; ctx.font = '10px sans-serif';
+    ctx.fillText(obj.label, obj.x + 12, droneY + obj.z + 4);
+
+    // Depth line
+    ctx.strokeStyle = obj.color + '44'; ctx.lineWidth = 1;
+    ctx.setLineDash([2,4]);
+    ctx.beginPath(); ctx.moveTo(droneX, droneY); ctx.lineTo(droneX, droneY + obj.z); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = obj.color; ctx.font = '9px sans-serif';
+    ctx.fillText('z='+obj.z+'m', droneX+4, droneY + obj.z/2);
+  });
+
+  ctx.restore();
+
+  // Separator
+  ctx.fillStyle = C.axis;
+  ctx.fillRect(0, 170, W, 1);
+
+  // --- IMAGE PLANE (bottom 110px) ---
+  ctx.save();
+  ctx.translate(0, 172);
+
+  ctx.fillStyle = C.text; ctx.font = '11px sans-serif';
+  ctx.fillText('Imagem da câmera (o que o quadrotor vê)', 8, 12);
+
+  // Axis
+  ctx.strokeStyle = C.axis; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(40, 90); ctx.lineTo(W-20, 90); ctx.stroke();
+  ctx.fillStyle = C.axis; ctx.font = '9px sans-serif';
+  ctx.fillText('centro', W/2-15, 100);
+  ctx.beginPath(); ctx.moveTo(W/2, 85); ctx.lineTo(W/2, 95); ctx.stroke();
+
+  // Project objects
+  const centerX = W/2;
+  objects.forEach(obj => {
+    const px = project(obj.x, obj.z, droneX);
+    const imgX = centerX + px;
+
+    // Draw projected point
+    ctx.fillStyle = obj.color;
+    ctx.beginPath(); ctx.arc(imgX, 60, 7, 0, Math.PI*2); ctx.fill();
+
+    // Label with pixel position
+    ctx.fillStyle = obj.color; ctx.font = '10px sans-serif';
+    const pxLabel = Math.round(px) + 'px';
+    ctx.fillText(pxLabel, imgX-10, 45);
+
+    // Line to axis
+    ctx.strokeStyle = obj.color + '88'; ctx.lineWidth = 1;
+    ctx.setLineDash([2,3]);
+    ctx.beginPath(); ctx.moveTo(imgX, 67); ctx.lineTo(imgX, 88); ctx.stroke();
+    ctx.setLineDash([]);
+  });
+
+  ctx.restore();
+}
+
+let lastT = null;
+function animate(ts) {
+  if (!lastT) lastT = ts;
+  const dt = (ts - lastT) / 16;
+  lastT = ts;
+  t = Math.min(t + dt, 200);
+  draw();
+  if (t < 200 && animating) rafId = requestAnimationFrame(animate);
+  else { animating = false; document.getElementById('btn').textContent = '▶ Animar'; }
+}
+
+document.getElementById('btn').addEventListener('click', () => {
+  if (animating) { animating = false; cancelAnimationFrame(rafId); document.getElementById('btn').textContent = '▶ Animar'; }
+  else { animating = true; lastT = null; document.getElementById('btn').textContent = '⏸ Pausa'; rafId = requestAnimationFrame(animate); }
+});
+document.getElementById('rst').addEventListener('click', () => {
+  t = 0; animating = false; cancelAnimationFrame(rafId);
+  document.getElementById('btn').textContent = '▶ Animar';
+  draw();
+});
+
+draw();
+</script>
+</body>
+</html>
